@@ -1988,7 +1988,7 @@ impl SessionManager {
           content: trimmed.clone(),
           created_at_ms: ts,
           status: GroupReplyStatus::Done,
-          targets: target_keys,
+          targets: target_keys.clone(),
           error: None,
           stage_label: None,
           hop_depth: 0,
