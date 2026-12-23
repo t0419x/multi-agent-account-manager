@@ -367,6 +367,43 @@ fn parse_directive_line<'a>(
     return None;
   }
 
+  // Fallback: "@full-email task..." with no colon. Commander relays often
+  // write the member's full email followed by a space instead of "@alias:".
+  if s.starts_with('@') {
+    let after_at = &s[1..];
+    let mut best: Option<(&CommanderWorker, usize)> = None;
+    for w in workers.iter().filter(|w| w.key != *commander_key) {
+      for cand in [w.alias.trim(), w.display_tag.trim().trim_start_matches('@')] {
+        if cand.is_empty() || cand.chars().count() > 96 {
+          continue;
+        }
+        if after_at.len() >= cand.len()
+          && after_at.is_char_boundary(cand.len())
+          && after_at[..cand.len()].eq_ignore_ascii_case(cand)
+        {
+          let rest = &after_at[cand.len()..];
+          let boundary_ok = rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == ':' || c == '：');
+          if boundary_ok && best.is_none_or(|(_, len)| cand.len() > len) {
+            best = Some((w, cand.len()));
+          }
+        }
+      }
+    }
+    if let Some((w, len)) = best {
+      let body = after_at[len..]
+        .trim_start()
+        .trim_start_matches([':', '：'])
+        .trim_start_matches(['*', '_', '`'])
+        .trim();
+      if !body.is_empty() {
+        return Some((w, body.to_string()));
+      }
+    }
+  }
+
   let (colon_pos, colon_len) = match (s.find(':'), s.find('：')) {
     (Some(a), Some(b)) => {
       if a < b {
@@ -688,6 +725,25 @@ mod tests {
       provider_short: provider_short.to_string(),
       display_tag: display_tag.to_string(),
       role: role.map(ToString::to_string),
+    }
+  }
+
+  #[test]
+  fn parse_full_email_at_relay_dispatches() {
+    let cmd = mk(ProviderId::muse(), "1");
+    let w1 = mk(ProviderId::muse(), "2");
+    let workers = vec![cw(w1.clone(), "A", "huuu60298@gmail.com", "Muse", None)];
+    for reply in [
+      "@huuu60298@gmail.com ：只读回执：报账号、角色",
+      "@huuu60298@gmail.com 只读回执，报账号",
+    ] {
+      let CommanderPlan::Dispatch { tasks, .. } = parse_commander_plan(reply, &workers, &cmd)
+      else {
+        panic!("expected email dispatch for {reply}");
+      };
+      assert_eq!(tasks.len(), 1);
+      assert_eq!(tasks[0].target_member, w1);
+      assert!(!tasks[0].instruction.trim().is_empty());
     }
   }
 

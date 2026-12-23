@@ -265,7 +265,7 @@ async fn dispatch(req: &Request, app: &AppHandle, mgr: &Arc<SessionManager>) -> 
         .filter_map(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| format!("@{s}"))
+        .map(|s| format!("@{}", s.trim_start_matches('@')))
         .collect()
     })
     .unwrap_or_default();

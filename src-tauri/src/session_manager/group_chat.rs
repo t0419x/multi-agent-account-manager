@@ -2004,7 +2004,20 @@ impl SessionManager {
         locked.store.group_chats[g_idx].messages.push(user_msg);
 
         let total_targets = target_accounts.len();
-        let starts_commander = workflow_mode == GroupWorkflowMode::Commander && !has_explicit_targets;
+        // Commander mode: explicitly @-ing only the commander still starts the
+        // commander pipeline, so the commander's relayed "@member: task" lines
+        // in its reply are parsed into real dispatch targets instead of being
+        // plain assistant text with targets=[].
+        let sole_target_is_commander = target_keys.len() == 1
+          && locked.store.group_chats[g_idx]
+            .commander
+            .as_ref()
+            .and_then(Self::normalize_group_member_key)
+            .is_some_and(|cmd| {
+              Self::normalize_group_member_key(&target_keys[0]).as_ref() == Some(&cmd)
+            });
+        let starts_commander = workflow_mode == GroupWorkflowMode::Commander
+          && (!has_explicit_targets || sole_target_is_commander);
         let first_owner_pair = target_accounts
           .first()
           .map(|(k, alias, _)| (k.clone(), alias.clone()));
