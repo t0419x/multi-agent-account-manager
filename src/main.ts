@@ -2873,6 +2873,21 @@ const DESKTOP_SPLIT_WIDTH_KEY = "maam_desktop_split_width_v1";
 const DESKTOP_SPLIT_SOCIAL_LIST_KEY = "maam_desktop_split_social_list_v1";
 const DESKTOP_SOCIAL_SWITCH_MODE_KEY = "maam_desktop_social_switch_mode_v1";
 const DESKTOP_SOCIAL_ENABLED_KEY = "maam_desktop_social_enabled_v1";
+const AUTO_OPEN_GROUP_KEY = "maam_auto_open_group_v1";
+const LAST_GROUP_ID_KEY = "maam_last_group_id_v1";
+function autoOpenGroupEnabled(): boolean {
+  try { return localStorage.getItem(AUTO_OPEN_GROUP_KEY) !== "0"; } catch { return true; }
+}
+function setAutoOpenGroupEnabled(enabled: boolean): void {
+  try { localStorage.setItem(AUTO_OPEN_GROUP_KEY, enabled ? "1" : "0"); } catch {}
+}
+function rememberLastGroupId(groupId: string | null | undefined): void {
+  if (!groupId) return;
+  try { localStorage.setItem(LAST_GROUP_ID_KEY, groupId); } catch {}
+}
+function lastRememberedGroupId(): string | null {
+  try { return localStorage.getItem(LAST_GROUP_ID_KEY); } catch { return null; }
+}
 const SYNC_INCLUDE_PROXY_KEY = "maam_sync_include_proxy";
 const SYNC_INCLUDE_FULL_CONFIG_KEY = "maam_sync_include_full_config_v1";
 const DESKTOP_RAIL_DEFAULT_W = 60;
@@ -8017,6 +8032,7 @@ function syncViewModeFromSnapshot(state: ManagerSnapshot | null): void {
   if (!state) return;
   if (state.activeGroupId) {
     viewMode = "groups";
+    rememberLastGroupId(state.activeGroupId);
   } else if (state.activeAccount || state.switchingAccount) {
     viewMode = "provider";
   }
@@ -11492,6 +11508,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <input id="modal-ai-note-access-checkbox" class="setting-checkbox" type="checkbox" data-ai-note-access-toggle="1" ${state.settings.aiNoteAccessEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
       <div class="modal-hint">${tHtml("开启后，所有单聊与群聊成员可自动新建/追加/读取笔记；改写或删除整篇笔记前仍需你点击确认。")}</div>
+      <label class="setting-row" for="modal-auto-open-group-checkbox">
+        <span class="setting-label">${tHtml("启动时自动打开群聊（上次打开的群）")}</span>
+        <input id="modal-auto-open-group-checkbox" class="setting-checkbox" type="checkbox" data-auto-open-group-toggle="1" ${autoOpenGroupEnabled() ? "checked" : ""} ${saving ? "disabled" : ""} />
+      </label>
+      <div class="modal-hint">${tHtml("开启后，打开叠号直接进入上次打开的群聊；没有记录时进入第一个群聊。关闭则恢复默认视图。")}</div>
       ${!isMobile ? `
       <label class="setting-row" for="modal-isolate-proxy-checkbox">
         <span class="setting-label">${tHtml("同代理仅保活当前账号（防多号同 IP 限流）")}</span>
@@ -30984,6 +31005,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
     });
   });
+  document.querySelectorAll<HTMLInputElement>("[data-auto-open-group-toggle]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      setAutoOpenGroupEnabled(cb.checked);
+      if (snapshot) {
+        snapshot.notice = cb.checked ? t("已开启启动自动打开群聊") : t("已关闭启动自动打开群聊");
+        rerenderPreservingScroll();
+      }
+    });
+  });
   document.querySelectorAll<HTMLButtonElement>("[data-ai-note-open]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const nid = btn.dataset.aiNoteOpen;
@@ -32764,6 +32794,23 @@ async function bootstrap(): Promise<void> {
   applyAppearance();
   await withBootTimeout(syncNativeLanguage(), 2000, "syncNativeLanguage").catch(() => {});
   syncViewModeFromSnapshot(snapshot);
+  // 启动自动进入群聊：优先上次打开的群，其次当前 activeGroup，最后第一个群。
+  // 设置里可关（localStorage maam_auto_open_group_v1 = "0"）。
+  if (autoOpenGroupEnabled() && snapshot.groupChats.length > 0) {
+    const remembered = lastRememberedGroupId();
+    const targetGroup =
+      snapshot.groupChats.find((g) => g.id === remembered) ??
+      snapshot.groupChats.find((g) => g.id === snapshot!.activeGroupId) ??
+      snapshot.groupChats[0];
+    if (targetGroup) {
+      viewMode = "groups";
+      mobileGroupListOpen = false;
+      rememberLastGroupId(targetGroup.id);
+      if (snapshot.activeGroupId !== targetGroup.id) {
+        void callCommand("select_group_chat", { groupId: targetGroup.id });
+      }
+    }
+  }
   if (isMobilePlatform(snapshot.platform)) {
     const syncIosViewport = () => {
       const vv = window.visualViewport;
