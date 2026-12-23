@@ -1776,6 +1776,52 @@ impl SessionManager {
     Ok(combined)
   }
 
+  /// Read-only group summary for the local dispatch bridge (GET /groups).
+  /// Deliberately excludes message bodies.
+  pub(crate) async fn dispatch_groups_summary(&self) -> Vec<serde_json::Value> {
+    let snap = self.get_snapshot().await;
+    snap
+      .group_chats
+      .iter()
+      .map(|g| {
+        serde_json::json!({
+          "group_id": g.id,
+          "name": g.name,
+          "member_count": g.members.len(),
+          "workflow_mode": format!("{:?}", g.workflow_mode),
+          "rounds": g.max_relay_hops,
+        })
+      })
+      .collect()
+  }
+
+  /// Resolve a dispatch target group by id (preferred) or exact name.
+  /// A non-unique name is an error so callers switch to group_id.
+  pub(crate) async fn resolve_dispatch_group(
+    &self,
+    group_id: Option<&str>,
+    group_name: Option<&str>,
+  ) -> Result<(String, String, GroupWorkflowMode, u8), String> {
+    let snap = self.get_snapshot().await;
+    let found = if let Some(gid) = group_id.map(str::trim).filter(|s| !s.is_empty()) {
+      snap.group_chats.iter().find(|g| g.id == gid)
+    } else if let Some(gname) = group_name.map(str::trim).filter(|s| !s.is_empty()) {
+      let mut matches = snap
+        .group_chats
+        .iter()
+        .filter(|g| g.name.trim() == gname);
+      let first = matches.next();
+      if matches.next().is_some() {
+        return Err(format!("群名「{gname}」不唯一，请改用 group_id"));
+      }
+      first
+    } else {
+      return Err("请至少提供 group_id 或 group_name".to_string());
+    };
+    let g = found.ok_or_else(|| "未找到对应的群聊".to_string())?;
+    Ok((g.id.clone(), g.name.clone(), g.workflow_mode, g.max_relay_hops))
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub async fn send_group_message(
     self: &Arc<Self>,

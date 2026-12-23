@@ -256,6 +256,58 @@ pub(super) const PROTOCOL_CAPTURE_INIT_JS: &str = r#"(() => {
 })();"#;
 
 #[cfg(desktop)]
+pub(super) const BLOB_DOWNLOAD_INIT_JS: &str = r#"(() => {
+  try {
+    if (window !== window.top) return;
+    if (window.__maamBlobDownloadInstalled) return;
+    window.__maamBlobDownloadInstalled = true;
+    // Blob/data-URL downloads never reach the native on_download handler
+    // reliably in WebView2 (the blob only exists in this page context, and
+    // a popup webview cannot resolve it), so attachment cards that save via
+    // <a download href="blob:..."> appear to spin forever. Intercept those
+    // clicks here, read the bytes in-page, and hand them to the Rust side
+    // through the diehao-download scheme, which writes them into the
+    // configured download directory. Payloads above the cap fall through
+    // to the native behaviour.
+    const MAX_BYTES = 1200000;
+    document.addEventListener('click', async (event) => {
+      try {
+        if (!event.isTrusted || event.defaultPrevented) return;
+        const anchor = event.composedPath().find(
+          (node) => node instanceof HTMLAnchorElement && node.hasAttribute('href')
+        );
+        if (!anchor || !anchor.hasAttribute('download')) return;
+        const href = anchor.href || '';
+        if (!href.startsWith('blob:') && !href.startsWith('data:')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const name = anchor.getAttribute('download') || 'download';
+        const resp = await fetch(href);
+        const blob = await resp.blob();
+        if (blob.size > MAX_BYTES) {
+          const retry = document.createElement('a');
+          retry.href = href;
+          retry.download = name;
+          document.body.appendChild(retry);
+          retry.click();
+          retry.remove();
+          return;
+        }
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let binary = '';
+        const CHUNK = 0x8000;
+        for (let i = 0; i < buf.length; i += CHUNK) {
+          binary += String.fromCharCode.apply(null, buf.subarray(i, i + CHUNK));
+        }
+        const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        location.href =
+          'diehao-download://save?name=' + encodeURIComponent(name) + '&data=' + b64;
+      } catch (_) {}
+    }, true);
+  } catch (_) {}
+})();"#;
+
+#[cfg(desktop)]
 pub(super) const BACKGROUND_RAF_INIT_JS: &str = r#"(() => {
   try {
     if (window !== window.top) return;

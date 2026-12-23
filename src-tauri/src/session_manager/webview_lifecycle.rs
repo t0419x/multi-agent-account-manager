@@ -1722,6 +1722,9 @@ impl SessionManager {
       "myqcloud.com",
       "qcloud.com",
       "fbcdn.net",
+      "metaaiusercontent.com",
+      "ecto1usercontent.com",
+      "hatch.ai",
       "metaaivm.com",
       "oaiusercontent.com",
       "openai.com",
@@ -1784,7 +1787,10 @@ impl SessionManager {
     [
       ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi",
       ".mp3", ".wav", ".m4a", ".pdf", ".zip", ".tar", ".gz", ".7z", ".rar", ".csv", ".tsv",
-      ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".epub",
+      ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".epub", ".txt", ".md", ".markdown",
+      ".json", ".jsonl", ".html", ".htm", ".xml", ".yaml", ".yml", ".toml", ".ini", ".log",
+      ".svg", ".ico", ".apk", ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".appimage",
+      ".sh", ".bat", ".ps1", ".py", ".js", ".ts", ".css", ".woff", ".woff2", ".ttf", ".otf",
     ]
     .iter()
     .any(|ext| path_low.ends_with(ext))
@@ -2034,7 +2040,8 @@ impl SessionManager {
     .initialization_script(crate::site_adapters::NET_HOOK_INIT_JS)
     .initialization_script(PROTOCOL_CAPTURE_INIT_JS)
     .initialization_script(desktop_bridge_js.to_string())
-    .initialization_script(external_links_script);
+    .initialization_script(external_links_script)
+    .initialization_script(BLOB_DOWNLOAD_INIT_JS);
 
     if key_for_load.provider_id.is_hark() {
       builder = builder
@@ -2073,6 +2080,71 @@ impl SessionManager {
     let mut builder = builder
     .on_navigation(move |url| {
       if !alive_nav.load(Ordering::SeqCst) {
+        return false;
+      }
+      if url.scheme() == "diehao-download" {
+        // Blob/data-URL attachment saves intercepted by
+        // BLOB_DOWNLOAD_INIT_JS: decode the payload and write it into the
+        // configured download directory, then report through the same
+        // download-event channel as native downloads.
+        use base64::Engine as _;
+        let mut name = String::from("download");
+        let mut data_b64 = String::new();
+        for (k, v) in url.query_pairs() {
+          match k.as_ref() {
+            "name" => {
+              if !v.trim().is_empty() {
+                name = v.into_owned();
+              }
+            }
+            "data" => data_b64 = v.into_owned(),
+            _ => {}
+          }
+        }
+        let mgr_cb = Arc::clone(&mgr_for_nav);
+        let app_cb = app_for_nav.clone();
+        tauri::async_runtime::spawn(async move {
+          let download_id = mgr_cb.download_counter.fetch_add(1, Ordering::SeqCst);
+          let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(data_b64.trim_end_matches('=').as_bytes());
+          let result = decoded
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            .and_then(|bytes| {
+            let dummy = Url::parse("https://localhost/").expect("valid dummy url");
+            let dest = mgr_cb.resolve_desktop_download_destination(
+              &app_cb,
+              &dummy,
+              std::path::Path::new(&name),
+            );
+            std::fs::write(&dest, &bytes).map(|_| dest)
+          });
+          match result {
+            Ok(saved_path) => {
+              let filename = Self::extract_download_filename(Some(saved_path.as_path()), &Url::parse("https://localhost/").expect("valid dummy url"));
+              mgr_cb.record_recent_download(download_id, saved_path);
+              let _ = app_cb.emit(
+                "download-event",
+                DownloadNoticeEvent {
+                  id: download_id,
+                  filename,
+                  status: "completed",
+                  error: None,
+                },
+              );
+            }
+            Err(_) => {
+              let _ = app_cb.emit(
+                "download-event",
+                DownloadNoticeEvent {
+                  id: download_id,
+                  filename: name,
+                  status: "failed",
+                  error: Some("附件保存失败".to_string()),
+                },
+              );
+            }
+          }
+        });
         return false;
       }
       if url.scheme() == "diehao-desktop" {
@@ -2182,10 +2254,19 @@ impl SessionManager {
           return tauri::webview::NewWindowResponse::Deny;
         }
         NavigationDecision::Deny => {
-          if matches!(url.scheme(), "https" | "http") {
-            let _ = open::that_detached(url.as_str());
+          // Attachment cards often open a signed file URL on a storage/CDN
+          // host that is not in the provider allowlist. Sending those to the
+          // system browser loses the account login state and the download
+          // never lands; keep them in an in-app popup so its on_download
+          // handler can save the file to the download directory.
+          let download_like = Self::is_trusted_storage_or_cdn_host(&url)
+            && (Self::has_explicit_download_hint(&url) || Self::is_probable_download_url(&url));
+          if !download_like {
+            if matches!(url.scheme(), "https" | "http") {
+              let _ = open::that_detached(url.as_str());
+            }
+            return tauri::webview::NewWindowResponse::Deny;
           }
-          return tauri::webview::NewWindowResponse::Deny;
         }
         NavigationDecision::AllowBlank | NavigationDecision::AllowHttps => {}
       }
@@ -2336,7 +2417,10 @@ impl SessionManager {
           }
           NavigationDecision::Deny => {
             let target = Self::unwrap_link_shim_url(nav_url).unwrap_or_else(|| nav_url.clone());
-            if Self::is_probable_download_url(&target) {
+            if Self::is_probable_download_url(&target)
+              || (Self::is_trusted_storage_or_cdn_host(&target)
+                && Self::has_explicit_download_hint(&target))
+            {
               return true;
             }
             if matches!(target.scheme(), "https" | "http") {

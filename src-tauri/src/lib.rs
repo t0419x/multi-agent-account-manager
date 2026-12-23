@@ -1,5 +1,7 @@
 #[cfg(desktop)]
 mod browser_bridge;
+#[cfg(desktop)]
+mod dispatch_bridge;
 mod desktop_tools;
 mod doc_extract;
 mod extensions;
@@ -3934,8 +3936,10 @@ pub fn run() {
       #[cfg(desktop)]
       let win_state_path = desktop_window_state_path(&app_data_dir);
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
-      let session_mgr = Arc::new(SessionManager::new(app_data_dir));
+      let session_mgr = Arc::new(SessionManager::new(app_data_dir.clone()));
       app.manage(Arc::clone(&session_mgr));
+      #[cfg(desktop)]
+      dispatch_bridge::start(app.handle().clone(), Arc::clone(&session_mgr), app_data_dir);
 
       #[cfg(desktop)]
       {
